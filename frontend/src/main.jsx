@@ -1,13 +1,7 @@
 import React from "react";
-import ReactDOM from "react-dom/client";
+import { createRoot } from "react-dom/client";
+import "@fontsource-variable/overpass";
 import App from "./App.jsx";
-import { AccountProvider } from "./account/AccountContext.jsx";
 import "./index.css";
 
-ReactDOM.createRoot(document.getElementById("root")).render(
-  <React.StrictMode>
-    <AccountProvider>
-      <App />
-    </AccountProvider>
-  </React.StrictMode>
-);
+createRoot(document.getElementById("root")).render(<App />);

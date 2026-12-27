@@ -25,9 +25,11 @@ When disabled every function is a no-op and callers fall through to the disk
 tier, so this is safe to import with no AWS account at all.
 """
 
+import base64
 import json
 import os
 import time
+import zlib
 
 TABLE_ENV = "CARSCOUT_DYNAMO_TABLE"
 REGION_ENV = "AWS_REGION"
@@ -82,7 +84,7 @@ def status() -> str:
 
 
 def _key(z: str, distance: int) -> str:
-    return f"{z}#{int(distance)}"
+    return f"v2#{z}#{int(distance)}"
 
 
 def read(z: str, distance: int):
@@ -106,7 +108,7 @@ def read(z: str, distance: int):
     except (TypeError, ValueError):
         return None
     try:
-        return json.loads(item["listings"])
+        return json.loads(zlib.decompress(base64.b64decode(item["listings"])))
     except Exception as exc:  # noqa: BLE001
         print(f"[dynamo] corrupt cache row {_key(z, distance)}: {exc}", flush=True)
         return None
@@ -121,12 +123,24 @@ def write(z: str, distance: int, listings: list, ttl_seconds: int | None = None)
     try:
         tbl.put_item(Item={
             "cache_key": _key(z, distance),
-            "listings": json.dumps(listings),
+            # Compressed: a full area is larger than DynamoDB's 400KB item limit as plain
+            # JSON, and those writes used to fail quietly and refetch every time.
+            "listings": base64.b64encode(zlib.compress(json.dumps(listings).encode())).decode(),
             "expires_at": int(time.time()) + ttl,
             "count": len(listings),
         })
         return True
     except Exception as exc:  # noqa: BLE001
-        # A 400KB item limit is the realistic failure here; the disk tier still has it.
         print(f"[dynamo] write failed ({len(listings)} listings): {exc}", flush=True)
         return False
+
+
+def count(name: str) -> int:
+    """Add one to a named counter and return the new total. Raises on failure."""
+    response = _get_table().update_item(
+        Key={"cache_key": f"count#{name}"},
+        UpdateExpression="ADD calls :one SET expires_at = :later",
+        ExpressionAttributeValues={":one": 1, ":later": int(time.time()) + 40 * 24 * 3600},
+        ReturnValues="UPDATED_NEW",
+    )
+    return int(response["Attributes"]["calls"])

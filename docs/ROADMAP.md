@@ -1,3 +1,6 @@
+> **Historical.** The plan from when Axle was a hackathon prototype. What was actually built is in the
+> [README](../README.md); the Supabase parts below were dropped.
+
 # Axle (formerly CarScout) — Architecture & Deployment Roadmap
 
 From a hardcoded hackathon demo → a real, deployed, **nationwide, multi-dealer**

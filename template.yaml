@@ -16,7 +16,12 @@ Parameters:
     Type: String
     Default: ''
     NoEcho: true
-    Description: OpenRouter key for the LLM pipeline.
+    Description: OpenRouter key. Unused unless AxleAi is changed from "off".
+  AxleAi:
+    Type: String
+    Default: 'off'
+    AllowedValues: ['off', 'free', 'paid']
+    Description: Language model use. "off" and "free" cost nothing; "paid" bills every search.
   AllowedOrigins:
     Type: String
     Default: 'http://localhost:5173'
@@ -40,6 +45,10 @@ Resources:
     Type: AWS::Serverless::HttpApi
     Properties:
       StageName: prod
+      # A public demo: cap the traffic so nobody can turn it into a bill.
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 5
+        ThrottlingBurstLimit: 20
       CorsConfiguration:
         AllowOrigins: ['*']         # FastAPI's own CORS middleware is the real gate
         AllowHeaders: ['content-type', 'authorization']
@@ -55,6 +64,7 @@ Resources:
         Variables:
           AUTODEV_API_KEY: !Ref AutodevApiKey
           OPENROUTER_API_KEY: !Ref OpenRouterApiKey
+          AXLE_AI: !Ref AxleAi
           ALLOWED_ORIGINS: !Ref AllowedOrigins
           CARSCOUT_DYNAMO_TABLE: !Ref CacheTableName
           # AWS_REGION is injected by the Lambda runtime; setting it here is rejected.

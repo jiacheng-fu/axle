@@ -117,7 +117,7 @@ def test_corrupt_row_does_not_raise(env):
     _make_table()
     dc = _fresh_module()
     boto3.resource("dynamodb", region_name=REGION).Table(TABLE).put_item(Item={
-        "cache_key": "78750#50",
+        "cache_key": "v2#78750#50",
         "listings": "{not json",
         "expires_at": int(time.time()) + 600,
     })

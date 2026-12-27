@@ -5,7 +5,7 @@ inventory by zip + radius) when ``AUTODEV_API_KEY`` is set — see ``autodev.py`
 
 Fallback (no key / API error / no results): a **seed dealer set**
 (``data/dealers.json``, real geography) with the bundled demo inventory
-(``data/carData.json``, 162 real scraped listings) deterministically distributed
+(``data/carData.json``, 162 listings scraped in January 2026) deterministically distributed
 across those dealers so the zip → radius → dealer → browse flow works anywhere.
 
 Callers in ``main.py`` only use the public functions here; swapping the source
@@ -24,10 +24,8 @@ import geo
 #   "seed"    — bundled demo inventory only (no network / no API calls).
 DATA_SOURCE = os.getenv("CARSCOUT_DATA_SOURCE", "autodev").lower()
 
-# Fetches use the user's chosen radius and are cached per (zip, radius) on disk,
-# so re-running the SAME zip + radius costs zero API calls. Fetching AT the radius
-# (not a fixed 250) concentrates listings in range -> plenty of in-radius cars.
 MAX_RADIUS_MILES = 250
+RADIUS_STEPS = (10, 25, 50, 100, 250)
 
 # Same resolution problem as geo.py: ../data/ is correct from backend/ in the repo
 # but points outside the bundle once Lambda flattens backend/ to the package root.
@@ -116,6 +114,8 @@ def _load_demo_listings() -> list:
             "city": dealer["city"], "state": dealer["state"], "zip": dealer["zip"],
         }
         counts[dealer["id"]] = counts.get(dealer["id"], 0) + 1
+        # These cars were sold long ago: their photos and dealer pages are gone.
+        lst["image_urls"], lst["source_url"] = [], ""
     _demo_listings = listings
     _demo_counts = counts
     return listings
@@ -157,31 +157,39 @@ def _seed_listings_for_dealers(dealer_ids: set) -> list:
 
 # ---------------------------------------------------------------- public API
 
+def _live(zip_code: str, radius_miles: int) -> list:
+    if DATA_SOURCE == "seed" or not autodev.is_enabled():
+        return []
+    # A few fixed radiuses share cached areas; a slider's worth would each cost calls.
+    step = next((s for s in RADIUS_STEPS if s >= radius_miles), MAX_RADIUS_MILES)
+    return [l for l in autodev.fetch_area(zip_code, step) if (l["_dealer"]["_distance_mi"] or 0) <= radius_miles]
+
+
+def get_area(zip_code: str, radius_miles: int) -> tuple:
+    """(listings, "live" | "sample") for an area. Sample cars cover for the live feed
+    when there is no key, no allowance left, or nothing nearby."""
+    if live := _live(zip_code, radius_miles):
+        return live, "live"
+    near = {d["id"] for d in _seed_dealers_near(zip_code, radius_miles)}
+    listings = _load_demo_listings()
+    return [l for l in listings if l["_dealer"]["id"] in near] or listings, "sample"
+
+
 def get_dealers_near(zip_code: str, radius_miles: int = MAX_RADIUS_MILES) -> list:
     """Dealers within ``radius_miles`` of the zip, sorted nearest-first."""
-    if DATA_SOURCE != "seed" and autodev.is_enabled():
-        listings = autodev.fetch_area(zip_code, radius_miles)
-        if listings:
-            return autodev.dealers_from_listings(listings, radius_miles)
-        print("[repository] Auto.dev returned nothing — using seed dealers", flush=True)
+    if live := _live(zip_code, radius_miles):
+        return autodev.dealers_from_listings(live, radius_miles)
     return _seed_dealers_near(zip_code, radius_miles)
 
 
-def get_listings_for_dealers(zip_code: str, radius_miles: int = MAX_RADIUS_MILES,
-                             dealer_ids=None) -> list:
-    """Candidate listings for the area, restricted to the selected dealers.
-
-    Returns Axle-canonical listing dicts (``vehicle`` sub-dict, ``image_urls``,
-    ``highlighted_features_raw``, ``_dealer`` …) ready for the scorer.
-    """
+def get_listings_for_dealers(zip_code: str, radius_miles: int = MAX_RADIUS_MILES, dealer_ids=None) -> list:
+    """Listings for the area, restricted to ``dealer_ids`` when given."""
     ids = set(dealer_ids or [])
-    if DATA_SOURCE != "seed" and autodev.is_enabled():
-        listings = autodev.fetch_area(zip_code, radius_miles)
-        if listings:
-            return [l for l in listings if not ids or (l.get("_dealer") or {}).get("id") in ids]
+    if live := _live(zip_code, radius_miles):
+        return [l for l in live if not ids or l["_dealer"]["id"] in ids]
     return _seed_listings_for_dealers(ids)
 
 
 def get_listings():
-    """Back-compat: all bundled demo listings (no dealer filter)."""
+    """All bundled sample listings."""
     return _load_demo_listings()

@@ -1,89 +1,90 @@
 # Axle
 
-*Formerly CarScout — renamed August 2026. Infrastructure names keep the old name
-(the `carscout` stack, `CARSCOUT_*` env vars, the `carscout-listings-cache` table,
-the `CarScoutApi`/`CarScoutFunction` resources) so the deployed resources stay intact.*
+Used-car search in plain English. Say "AWD SUV under $30k with less than 60k miles, not white" and Axle
+ranks real cars at dealers near you, and shows what each one meets and what it doesn't.
 
-## Live
+**Live:** https://d1j3m9qdbgs5ik.cloudfront.net
 
-- App: https://d1j3m9qdbgs5ik.cloudfront.net
-
-### Architecture
-
-    CloudFront + S3 (React/Vite SPA)
-            |
-            v
-    API Gateway (HTTP API) -> Lambda (FastAPI via Mangum, python3.12, arm64)
-            |
-            +-- DynamoDB  carscout-listings-cache   shared listing cache, native TTL
-            +-- Supabase  auth + saved vehicles
-            +-- Auto.dev  live inventory (1,000 calls/month free tier)
-
-The listing cache is three tiers: in-process memory (900s) -> DynamoDB (shared,
-30d) -> local disk -> Auto.dev. On Lambda the disk tier lives in /tmp, which is
-per-instance and wiped on cold start; DynamoDB is what actually protects the
-monthly API quota across invocations.
-
-### Deploying
-
-    # API
-    pip install -r backend/requirements.txt --platform manylinux2014_aarch64         --implementation cp --python-version 3.12 --only-binary=:all: --target build_pkg
-    cp backend/*.py build_pkg/ && cp -r data build_pkg/data
-    sam deploy --stack-name carscout --resolve-s3 --capabilities CAPABILITY_IAM
-
-    # Frontend
-    cd frontend && npm run build
-    aws s3 sync dist/ s3://carscout-web-<account-id>/ --delete
-
-One-time table setup: `python backend/create_cache_table.py`
-
-AI-powered used-car shopping. Describe what you want in plain English, and
-Axle finds, ranks, and compares real listings from nearby dealers.
-
-> A personal project, deployed as a live nationwide product.
-> See **[docs/ROADMAP.md](docs/ROADMAP.md)** for the architecture and plan.
+![Results for a search, with the understood words underlined](docs/results.jpg)
 
 ## How it works
 
-A chat-style UI collects your zip code and preferences. The backend uses an LLM
-to turn natural language into structured preferences, then scores and ranks
-inventory and generates AI-powered comparisons between vehicles.
+1. **Reading the request.** `backend/understand.py` finds budgets, mileage, years, makes, models, body types,
+   colors, features, financing and exclusions ("not red", "no trucks"), and follow-ups ("cheaper", "lower
+   miles"). It also returns where in the sentence each one was, so the page underlines exactly what was
+   understood. A language model can do this step too, but it is optional and off by default.
+2. **Finding cars.** `backend/autodev.py` gets used listings around the zip code from
+   [Auto.dev](https://www.auto.dev). In a metro area it takes a slice of each body type and price band, so
+   there is something for any request.
+3. **Ranking.** `backend/ranking.py` checks each car against each requirement. The match percentage is the
+   weighted share of *your* requirements the car meets; ties go to the better value. If nothing fits, it
+   loosens the least important requirements first, over ten steps, and says what it changed.
+4. **Comparing.** Pick two cars for a side-by-side, with the better number marked in each row.
 
-## Tech stack
+If a listing doesn't mention something, Axle says "Ask about heated seats" and doesn't guess.
 
-- **Frontend:** React 18 + Vite (`frontend/`)
-- **Backend:** FastAPI + OpenRouter LLM (`backend/`)
-- **Data (current):** static `data/carData.json`
-- **Data (target):** Supabase Postgres, fed by an ingestion pipeline
-  (Auto.dev listings + NHTSA VIN decode + LLM enrichment) — see the roadmap.
+## Built to cost nothing
 
-## Local development
+Axle is a public demo with no sign-in, so it assumes strangers will click everything.
 
-Prerequisites: **Node ≥ 18**, **Python ≥ 3.11**.
+| Risk | What stops it |
+|---|---|
+| Model charges | AI is off unless `AXLE_AI` is set, and `free` refuses any model that isn't free |
+| Listings quota | Each area is cached for a week; calls stop at 80 a day and 900 a month, then sample cars take over |
+| Losing count on AWS | No DynamoDB counter, no live calls |
+| Traffic floods | API Gateway is limited to 5 requests a second |
 
-### Backend
+Auto.dev's free plan needs no card and stops at its limit.
+
+## Architecture
+
+    CloudFront + S3      React + Vite
+          |
+    API Gateway          rate limit
+          |
+    Lambda               FastAPI through Mangum (Python 3.12, arm64)
+          |
+          +-- DynamoDB   shared listing cache, call counter
+          +-- Auto.dev   used-car listings
+
+Saved cars stay in the visitor's browser. Resources keep the project's old name, CarScout.
+
+## Run it
+
+Needs Python 3.11+ and Node 20+.
 
 ```bash
 cd backend
-python -m venv .venv && . .venv/Scripts/activate   # Windows; use .venv/bin/activate on macOS/Linux
+python -m venv .venv && . .venv/Scripts/activate    # .venv/bin/activate on macOS and Linux
 pip install -r requirements.txt
-cp .env.example .env        # then add your OPENROUTER_API_KEY
-python -m uvicorn main:app --reload --port 8000
+cp .env.example .env                                # optional: add an Auto.dev key for live cars
+python -m uvicorn main:app --port 8000
 ```
-
-### Frontend
 
 ```bash
 cd frontend
 npm install
-cp .env.example .env        # VITE_API_BASE defaults to http://localhost:8000
 npm run dev
 ```
 
-Then open the Vite dev URL (default http://localhost:5173).
+Without a key Axle uses 162 sample cars scraped in January 2026, and says so on the page.
 
-> `npm start` (from `frontend/`) runs the frontend and backend together via
-> `concurrently`.
+### Tests
+
+```bash
+pip install -r axle_mcp/requirements.txt "moto[dynamodb]"
+python -m pytest backend -q
+python -m pytest axle_mcp/tests -q
+```
+
+### Deploy
+
+```bash
+pip install boto3 aws-sam-cli
+python deploy.py
+```
+
+It uses your AWS credentials and `backend/.env`, updates the API, then builds and uploads the site.
 
 ## Use Axle from an AI agent (MCP)
 
@@ -162,14 +163,10 @@ The suite has 39 tests, and none of them need network access or API keys. It cov
 ## Project structure
 
 ```
-backend/     FastAPI app (preference extraction, scoring/ranking, compare)
-frontend/    React + Vite chat UI
-axle_mcp/    MCP server: Axle's search and ranking as tools for AI agents
-data/        carData.json + scrapers (being replaced by the ingestion pipeline)
-docs/        ROADMAP.md and design notes
+backend/     FastAPI app: understand.py, ranking.py, autodev.py, budget.py, language.py
+frontend/    React + Vite site
+axle_mcp/    MCP server: the same search and ranking as tools for AI agents
+data/        sample cars, dealers, zip codes, and the original scrapers
 ```
 
-## Status
-
-Active rebuild. The current `main` still runs on the static demo dataset while
-the Supabase-backed ingestion pipeline is built out per the roadmap.
+Axle began at TAMUhack 2026 as a team prototype for a single Toyota dealership.

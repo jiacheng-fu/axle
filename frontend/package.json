@@ -9,8 +9,7 @@
     "start": "concurrently \"npm run dev\" \"npm run server\" --names \"frontend,backend\" --prefix-colors \"cyan,yellow\""
   },
   "dependencies": {
-    "@studio-freight/lenis": "^1.0.42",
-    "@supabase/supabase-js": "^2.106.2",
+    "@fontsource-variable/overpass": "^6.0.1",
     "react": "^18.2.0",
     "react-dom": "^18.2.0"
   },
